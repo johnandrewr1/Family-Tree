@@ -1,0 +1,114 @@
+name: Family Tree Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check index.html exists
+        run: |
+          if [ ! -f index.html ]; then
+            echo "ERROR: index.html not found"
+            exit 1
+          fi
+          echo "index.html found"
+
+      - name: Basic HTML structure check
+        run: |
+          if ! grep -q "<!DOCTYPE html>" index.html; then
+            echo "ERROR: Missing DOCTYPE"
+            exit 1
+          fi
+          if ! grep -q "<html" index.html; then
+            echo "ERROR: Missing html tag"
+            exit 1
+          fi
+          if ! grep -q "</html>" index.html; then
+            echo "ERROR: Missing closing html tag"
+            exit 1
+          fi
+          echo "HTML structure looks OK"
+
+      - name: Check required people and connections
+        run: |
+          # Extract and basic-check the people object and connections
+          if ! grep -q "const people" index.html; then
+            echo "ERROR: people object not found"
+            exit 1
+          fi
+          if ! grep -q "const connections" index.html; then
+            echo "ERROR: connections array not found"
+            exit 1
+          fi
+
+          # Key people that should exist
+          for name in john ellen mark ashley william kathleen; do
+            if ! grep -q "$name:" index.html; then
+              echo "WARNING: expected person '$name' not found"
+            fi
+          done
+
+          # Make sure every connection references a defined person
+          python3 - << 'PY'
+import re, sys
+with open("index.html") as f:
+    content = f.read()
+
+# crude extract of people keys
+people_match = re.search(r"const people = \{([^}]+)\}", content, re.DOTALL)
+if not people_match:
+    print("ERROR: could not parse people object")
+    sys.exit(1)
+people_block = people_match.group(1)
+people = set(re.findall(r"^\s*(\w+):", people_block, re.MULTILINE))
+
+# crude extract of connections
+conn_match = re.search(r"const connections = \[([^\]]+)\]", content, re.DOTALL)
+if not conn_match:
+    print("ERROR: could not parse connections")
+    sys.exit(1)
+conn_block = conn_match.group(1)
+pairs = re.findall(r'\["([^"]+)",\s*"([^"]+)"\]', conn_block)
+
+errors = 0
+for a, b in pairs:
+    if a not in people:
+        print(f"ERROR: connection from unknown person '{a}'")
+        errors += 1
+    if b not in people:
+        print(f"ERROR: connection to unknown person '{b}'")
+        errors += 1
+
+if errors:
+    sys.exit(1)
+print(f"Checked {len(pairs)} connections; all reference known people")
+print(f"Found {len(people)} people")
+PY
+
+      - name: Check for obvious JS syntax issues
+        run: |
+          # Extract script content and try to parse with node if available
+          if command -v node >/dev/null 2>&1; then
+            # pull the script block
+            sed -n '/<script>/,/\<\/script>/p' index.html | sed '1d;$d' > /tmp/script.js
+            if node --check /tmp/script.js; then
+              echo "JavaScript syntax OK"
+            else
+              echo "ERROR: JavaScript syntax error"
+              exit 1
+            fi
+          else
+            echo "node not available, skipping JS syntax check"
+          fi
+
+      - name: Summary
+        run: echo "All checks passed"
